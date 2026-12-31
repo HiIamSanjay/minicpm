@@ -30,13 +30,14 @@ async def speak(q):
 async def transcribe(a):
     return (await chat([{"type":"text","text":"Transcribe the following audio."},{"type":"audio","data":b64(librosa.resample(a,orig_sr=24000,target_sr=16000))}]))[0]
 async def call(path,prep,q,step,listen_s,video=False,half=False):
-    t0=time.time(); text="";pcm=[];walls=[];first=None;done=asyncio.Event();ready=asyncio.Event();asked=None
+    t0=t=time.time(); text="";pcm=[];walls=[];first=None;done=asyncio.Event();ready=asyncio.Event();asked=None
     async with conn(path) as ws:
         async def rx():
             nonlocal text,first
             async for r in ws:
                 m=json.loads(r); k=m["type"]
                 if k=="prepared": ready.set()
+                if k=="generating": print(f"  server heard {m['speech_duration_ms']/1000:.1f}s of speech, {time.time()-t:.1f}s into the call")
                 if k=="error": print("  server error:",m["error"]); done.set(); ready.set()
                 if k=="result":
                     walls.append(m.get("wall_clock_ms") or 0)
@@ -50,7 +51,7 @@ async def call(path,prep,q,step,listen_s,video=False,half=False):
         rng=np.random.default_rng(0); n=int(16000*step)
         lead=3.5 if not half else 1.0
         s=np.concatenate([np.zeros(int(16000*lead)),q,np.zeros(int(16000*listen_s))]).astype(np.float32); s+=rng.normal(0,2e-4,len(s)).astype(np.float32)
-        end_q=(lead*16000+len(q))/16000; t=time.time()
+        save("sent_question",librosa.resample(s,orig_sr=16000,target_sr=24000)); end_q=(lead*16000+len(q))/16000; t=time.time()
         for i in range(0,len(s)-n+1,n):
             m={"type":"audio_chunk","audio_base64":b64(s[i:i+n])}
             if video: m["frame_base64_list"]=[frame()]
@@ -70,18 +71,20 @@ async def call(path,prep,q,step,listen_s,video=False,half=False):
     print(f"  ready {prep_s:.1f}s, voice {first if first is None else round(first,1)}s after the question, {len(a)/24000:.1f}s of speech{w}\n  > {text.strip()[:400]}",flush=True)
     return text,a
 async def main():
-    print("making spoken questions"); q1=await speak("What is the capital of France?"); q2=await speak("What color is the circle you can see?")
+    print("making spoken questions"); q1=await speak("What is the capital of France?"); q2=await speak("What color is the circle you can see?"); q3=await speak("Which animal says meow?"); q4=await speak("What is two plus three?")
+    gap=np.zeros(16000*9,np.float32); many=np.concatenate([q1,gap,q3,gap,q4])  # several questions in one call
     print(f"  {len(q1)/16000:.1f}s and {len(q2)/16000:.1f}s")
     hp={"type":"prepare","system_content":[{"type":"text","text":SYS}],"config":{"tts":{"enabled":True}}}
     dp={"type":"prepare","system_prompt":"Streaming Duplex Conversation! You are a helpful assistant.","config":{}}
-    T=[("half","push-free voice chat",f"/ws/half_duplex/hdx_t{int(time.time())}",hp,q1,.5,2,False,True,"paris"),
-       ("audio","live voice call",f"/ws/duplex/adx_t{int(time.time())}",dp,q1,1,9,False,False,"paris"),
+    T=[("half","push-free voice chat",f"/ws/half_duplex/hdx_t{int(time.time())}",hp,q1,.5,3,False,True,"paris"),
+       ("audio","live voice call",f"/ws/duplex/adx_t{int(time.time())}",dp,q1,1,14,False,False,"paris"),
+       ("many","several questions in one call",f"/ws/duplex/adx_m{int(time.time())}",dp,many,1,10,False,False,("paris","cat","five|5")),
        ("video","live video call",f"/ws/duplex/omni_t{int(time.time())}",dp,q2,1,9,True,False,"red")]
     for key,name,path,prep,q,step,ls,vid,half,want in T:
         if ONLY and key not in ONLY: continue
         print(name)
         try:
-            t,a=await call(path,prep,q,step,ls,vid,half); save("live_"+key,a); check(name+": right answer",want in t.lower()); check(name+": spoken reply",len(a)>12000)
+            t,a=await call(path,prep,q,step,ls,vid,half); save("live_"+key,a); check(name+": right answer",all(any(o in t.lower() for o in w.split("|")) for w in ([want] if isinstance(want,str) else want))); check(name+": spoken reply",len(a)>12000)
         except Exception as e: print("  ",type(e).__name__,e); check(name,False)
         await asyncio.sleep(1)
     print("normal chat still works after calls"); t,a=await chat([{"type":"text","text":"Say exactly this sentence: The sky is blue."}],True)
