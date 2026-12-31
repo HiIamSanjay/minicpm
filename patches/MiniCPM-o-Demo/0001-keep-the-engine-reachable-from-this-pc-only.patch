@@ -1,0 +1,25 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: HiIamSanjay <sanjusumesh123@gmail.com>
+Date: Thu, 31 Dec 2026 11:09:42 +0530
+Subject: [PATCH] Keep the engine reachable from this PC only
+
+---
+ core/processors/cpp_backend.py | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/core/processors/cpp_backend.py b/core/processors/cpp_backend.py
+index 8979f9c..d8b62f7 100644
+--- a/core/processors/cpp_backend.py
++++ b/core/processors/cpp_backend.py
+@@ -952,7 +952,7 @@ class CppBackendWorker:
+ 
+         cmd = [
+             server_bin,
+-            "--host", "0.0.0.0",
++            "--host", "127.0.0.1",
+             "--port", str(self._cpp_server_port),
+             "--model", model_path,
+             "--ctx-size", str(self.ctx_size),
+-- 
+2.34.1
+
