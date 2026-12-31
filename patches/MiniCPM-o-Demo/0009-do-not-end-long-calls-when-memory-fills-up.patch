@@ -1,0 +1,134 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: HiIamSanjay <sanjusumesh123@gmail.com>
+Date: Thu, 31 Dec 2026 11:09:43 +0530
+Subject: [PATCH] Do not end long calls when memory fills up
+
+The oldest part of the call is forgotten instead. The old behaviour is still a checkbox.
+---
+ static/audio-duplex/audio-duplex-app.js | 4 ++--
+ static/audio-duplex/audio_duplex.html   | 4 ++--
+ static/mobile-omni/index.html           | 4 ++--
+ static/mobile-omni/mobile-bridge.js     | 6 +++---
+ static/omni/omni-app.js                 | 4 ++--
+ static/omni/omni.html                   | 4 ++--
+ 6 files changed, 13 insertions(+), 13 deletions(-)
+
+diff --git a/static/audio-duplex/audio-duplex-app.js b/static/audio-duplex/audio-duplex-app.js
+index a433707..653701a 100644
+--- a/static/audio-duplex/audio-duplex-app.js
++++ b/static/audio-duplex/audio-duplex-app.js
+@@ -110,7 +110,7 @@ const settingsPersistence = new SettingsPersistence('audio_duplex_settings', [
+     // Session
+     { id: 'playbackDelay', type: 'number' },
+     { id: 'maxKvTokens', type: 'number' },
+-    { id: 'stopOnKvShrink', type: 'checkbox' },
++    { id: 'stopLongCalls', type: 'checkbox' },
+     { id: 'duplexLengthPenalty', type: 'number' },
+     // System prompt
+     { id: 'systemPrompt', type: 'textarea' },
+@@ -832,7 +832,7 @@ async function startSession() {
+     session = new DuplexSession('adx', {
+         getMaxKvTokens: () => parseInt(document.getElementById('maxKvTokens').value, 10) || 8192,
+         getPlaybackDelayMs: () => parseInt(document.getElementById('playbackDelay').value, 10) || 200,
+-        getStopOnSlidingWindow: () => !!document.getElementById('stopOnKvShrink')?.checked,
++        getStopOnSlidingWindow: () => !!document.getElementById('stopLongCalls')?.checked,
+         outputSampleRate: SAMPLE_RATE_OUT,
+     });
+ 
+diff --git a/static/audio-duplex/audio_duplex.html b/static/audio-duplex/audio_duplex.html
+index fe7406e..f0ec647 100644
+--- a/static/audio-duplex/audio_duplex.html
++++ b/static/audio-duplex/audio_duplex.html
+@@ -121,8 +121,8 @@
+                 </div>
+                 <div class="cg-row inline" data-tip="Auto-stop the session when the C++ backend prunes the KV cache at a round boundary (sliding window). Useful when MaxKV is set above what the backend will actually allow, so the ceiling above never triggers.">
+                     <label style="display:flex;align-items:center;gap:6px;font-size:11px;cursor:pointer;">
+-                        <input type="checkbox" id="stopOnKvShrink" checked>
+-                        Stop on KV pruning (sliding window)
++                        <input type="checkbox" id="stopLongCalls">
++                        End the call when memory fills up (off: forget the oldest part)
+                     </label>
+                 </div>
+                 <div class="cg-row inline" data-tip="Controls AI response length, >1 = longer responses">
+diff --git a/static/mobile-omni/index.html b/static/mobile-omni/index.html
+index 7e17515..ad17750 100644
+--- a/static/mobile-omni/index.html
++++ b/static/mobile-omni/index.html
+@@ -199,8 +199,8 @@
+                 </div>
+                 <div class="cg-row inline">
+                     <label style="display:flex;align-items:center;gap:6px;font-size:11px;cursor:pointer;">
+-                        <input type="checkbox" id="stopOnKvShrink" checked>
+-                        Stop on KV pruning (sliding window)
++                        <input type="checkbox" id="stopLongCalls">
++                        End the call when memory fills up (off: forget the oldest part)
+                     </label>
+                 </div>
+             </div>
+diff --git a/static/mobile-omni/mobile-bridge.js b/static/mobile-omni/mobile-bridge.js
+index a336bca..463cd1a 100644
+--- a/static/mobile-omni/mobile-bridge.js
++++ b/static/mobile-omni/mobile-bridge.js
+@@ -106,11 +106,11 @@
+                 setDesktopInput('maxKvTokens', String(v));
+             },
+             getStopOnPrune() {
+-                const el = getDesktopInput('stopOnKvShrink');
++                const el = getDesktopInput('stopLongCalls');
+                 return !!(el && el.checked);
+             },
+             setStopOnPrune(v) {
+-                const el = getDesktopInput('stopOnKvShrink');
++                const el = getDesktopInput('stopLongCalls');
+                 if (!el) return;
+                 el.checked = !!v;
+                 el.dispatchEvent(new Event('change', { bubbles: true }));
+@@ -275,7 +275,7 @@
+             setDesktopInput('systemPrompt', s.systemPrompt);
+         }
+         if (typeof s.stopOnPrune === 'boolean') {
+-            const el = getDesktopInput('stopOnKvShrink');
++            const el = getDesktopInput('stopLongCalls');
+             if (el) el.checked = s.stopOnPrune;
+         }
+     }
+diff --git a/static/omni/omni-app.js b/static/omni/omni-app.js
+index 2434548..0b393eb 100644
+--- a/static/omni/omni-app.js
++++ b/static/omni/omni-app.js
+@@ -155,7 +155,7 @@ const settingsPersistence = new SettingsPersistence('omni_settings', [
+     // Session
+     { id: 'playbackDelay', type: 'number' },
+     { id: 'maxKvTokens', type: 'number' },
+-    { id: 'stopOnKvShrink', type: 'checkbox' },
++    { id: 'stopLongCalls', type: 'checkbox' },
+     { id: 'omniLengthPenalty', type: 'number' },
+     { id: 'visionHD', type: 'checkbox' },
+     // Fullscreen subtitle
+@@ -1455,7 +1455,7 @@ async function startSession() {
+     session = new DuplexSession('omni', {
+         getMaxKvTokens: () => parseInt(document.getElementById('maxKvTokens').value, 10) || 8192,
+         getPlaybackDelayMs: () => parseInt(document.getElementById('playbackDelay').value, 10) || 200,
+-        getStopOnSlidingWindow: () => !!document.getElementById('stopOnKvShrink')?.checked,
++        getStopOnSlidingWindow: () => !!document.getElementById('stopLongCalls')?.checked,
+         outputSampleRate: SAMPLE_RATE_OUT,
+     });
+     session.onMetrics = (data) => metricsPanel.update(data);
+diff --git a/static/omni/omni.html b/static/omni/omni.html
+index 613989b..b04bd08 100644
+--- a/static/omni/omni.html
++++ b/static/omni/omni.html
+@@ -216,8 +216,8 @@
+                 </div>
+                 <div class="cg-row inline" data-tip="Auto-stop the session when the C++ backend prunes the KV cache at a round boundary (sliding window). Useful when MaxKV is set above what the backend will actually allow, so the ceiling above never triggers.">
+                     <label style="display:flex;align-items:center;gap:6px;font-size:11px;cursor:pointer;">
+-                        <input type="checkbox" id="stopOnKvShrink" checked>
+-                        Stop on KV pruning (sliding window)
++                        <input type="checkbox" id="stopLongCalls">
++                        End the call when memory fills up (off: forget the oldest part)
+                     </label>
+                 </div>
+             </div>
+-- 
+2.34.1
+
