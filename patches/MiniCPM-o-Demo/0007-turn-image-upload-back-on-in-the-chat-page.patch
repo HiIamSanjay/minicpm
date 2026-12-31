@@ -1,0 +1,86 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: HiIamSanjay <sanjusumesh123@gmail.com>
+Date: Thu, 31 Dec 2026 11:09:42 +0530
+Subject: [PATCH] Turn image upload back on in the chat page
+
+---
+ static/turnbased.html | 18 +++++++++++-------
+ 1 file changed, 11 insertions(+), 7 deletions(-)
+
+diff --git a/static/turnbased.html b/static/turnbased.html
+index 7579a2c..762654c 100644
+--- a/static/turnbased.html
++++ b/static/turnbased.html
+@@ -919,6 +919,7 @@
+                     </div>
+                 </div>
+                 <div class="input-actions">
++                    <button class="btn-mic" id="attachBtnInit" title="Attach an image, audio or video file">📎</button>
+                     <button class="btn-mic" id="micBtnInit" title="Record audio (Space key)">🎤 <span class="kbd-hint">Space</span></button>
+                     <button class="btn-send" id="sendBtnInit" onclick="sendFirstMessage()">&#8593;</button>
+                 </div>
+@@ -999,7 +1000,8 @@
+                         </div>
+                     </div>
+                     <div class="input-actions">
+-                        <button class="btn-mic" id="micBtnChat" title="Record audio (Space key)">🎤 <span class="kbd-hint">Space</span></button>
++                        <button class="btn-mic" id="attachBtnChat" title="Attach an image, audio or video file">📎</button>
++                    <button class="btn-mic" id="micBtnChat" title="Record audio (Space key)">🎤 <span class="kbd-hint">Space</span></button>
+                         <button class="btn-send" id="sendBtn" onclick="sendMessage()">&#8593;</button>
+                     </div>
+                 </div>
+@@ -1047,11 +1049,11 @@ function init() {
+     // 创建 Compose Editor（初始视图 + 对话视图）— compose 模式融入外层容器
+     state.composeEditorInit = new UserContentEditor(
+         document.getElementById('composeEditorInit'),
+-        { placeholder: (window.I18n?.t?.typeOrRecord || 'Type or press Space to record...'), onSubmit: () => sendFirstMessage(), compose: true, showImageBtn: false }
++        { placeholder: (window.I18n?.t?.typeOrRecord || 'Type or press Space to record...'), onSubmit: () => sendFirstMessage(), compose: true, showImageBtn: true }
+     );
+     state.composeEditorChat = new UserContentEditor(
+         document.getElementById('composeEditorChat'),
+-        { placeholder: (window.I18n?.t?.typeOrRecord || 'Type or press Space to record...'), onSubmit: () => sendMessage(), compose: true, showImageBtn: false }
++        { placeholder: (window.I18n?.t?.typeOrRecord || 'Type or press Space to record...'), onSubmit: () => sendMessage(), compose: true, showImageBtn: true }
+     );
+ 
+     // 默认让 chat compose editor 成为 Space 键目标
+@@ -1119,7 +1121,7 @@ function initInputEnhancements() {
+ function _createAttachFileInput(getEditor) {
+     const input = document.createElement('input');
+     input.type = 'file';
+-    input.accept = 'audio/*,video/*';
++    input.accept = 'image/*,audio/*,video/*';
+     input.multiple = true;
+     input.style.display = 'none';
+     document.body.appendChild(input);
+@@ -1133,7 +1135,9 @@ function _createAttachFileInput(getEditor) {
+ 
+ function _addFileToEditor(editor, file) {
+     if (file.type.startsWith('image/')) {
+-        return; // image upload disabled
++        // [Local fix] upstream discarded images here
++        editor.addItem({ type: 'image', file, name: file.name || 'image', objectUrl: URL.createObjectURL(file), data: null });
++        if (!editor.getItems().some(it => it.type === 'text')) editor.addItem({ type: 'text', text: '' });  // room for a question
+     } else if (file.type.startsWith('audio/')) {
+         const objectUrl = URL.createObjectURL(file);
+         const audio = new Audio(objectUrl);
+@@ -1919,7 +1923,7 @@ function startEditMessage(index) {
+         onChange: () => {},
+         onSubmit: () => saveEditMessage(index),
+         onCancel: () => cancelEditMessage(index),
+-        showImageBtn: false,
++        showImageBtn: true,
+     });
+     editor.setItems(editItems);
+     state._editEditor = editor;
+@@ -2417,7 +2421,7 @@ function getHDMaxSliceNums() {
+     const el = state.currentView === 'initial'
+         ? document.getElementById('enableHDInit')
+         : document.getElementById('enableHD');
+-    return el && el.checked ? 2 : 1;
++    return !el || el.checked ? 2 : 1;  // [Local fix] the HD switch is gone from the page; default to more detail
+ }
+ 
+ // ============ 流式音频播放器 ============
+-- 
+2.34.1
+
