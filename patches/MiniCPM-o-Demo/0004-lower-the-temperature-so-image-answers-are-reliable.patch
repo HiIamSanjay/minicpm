@@ -1,0 +1,25 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: HiIamSanjay <sanjusumesh123@gmail.com>
+Date: Thu, 31 Dec 2026 11:09:42 +0530
+Subject: [PATCH] Lower the temperature so image answers are reliable
+
+---
+ core/processors/cpp_backend.py | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/core/processors/cpp_backend.py b/core/processors/cpp_backend.py
+index e039003..17ab57b 100644
+--- a/core/processors/cpp_backend.py
++++ b/core/processors/cpp_backend.py
+@@ -985,7 +985,7 @@ class CppBackendWorker:
+             "--ctx-size", str(self.ctx_size),
+             "--n-gpu-layers", str(self.n_gpu_layers),
+             "--repeat-penalty", "1.05",
+-            "--temp", "0.7",
++            "--temp", os.environ.get("MINICPM_TEMP", "0.2"),  # [Local fix] was 0.7: a few % of image answers just repeated the question
+         ]
+ 
+         logger.info(f"Starting C++ server: {' '.join(cmd)}")
+-- 
+2.34.1
+

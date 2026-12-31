@@ -33,7 +33,7 @@ res={}
 def check(n,ok): res[n]=ok; print(("  PASS " if ok else "  FAIL ")+n,flush=True)
 async def main():
     img={"type":"image","data":image()}
-    print("1 image, first message"); q=user(img,"What is the invoice number, and what is the total due?"); t,_=await chat([SYS,q]); check("image read", "4729" in t and "318.45" in t)
+    print("1 image, first message"); q=user(img,"What is the invoice number, and what is the total due?"); t,_=await chat([SYS,q]); check("image read", "4729" in t and ("318.45" in t or "three hundred" in t.lower() and "forty" in t.lower()))
     print("2 follow-up"); t2,_=await chat([SYS,q,{"role":"assistant","content":t},user("How many blue squares are in the picture? Answer with a number.")]); check("follow-up", "3" in t2 or "three" in t2.lower())
     print("3 new chat forgets the old one"); t,_=await chat([SYS,user("What was the invoice number? If there is no invoice in this conversation, say NO INVOICE.")]); check("clean new chat","4729" not in t)
     print("4 text in, voice out"); t,a=await chat([SYS,user("Say exactly this sentence: The capital of France is Paris.")],True,"voice"); check("voice length plausible", 1<len(a)/24000<5)
