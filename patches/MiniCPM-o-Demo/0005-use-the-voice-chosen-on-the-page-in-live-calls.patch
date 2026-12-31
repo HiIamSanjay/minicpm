@@ -1,0 +1,63 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: HiIamSanjay <sanjusumesh123@gmail.com>
+Date: Thu, 31 Dec 2026 11:09:42 +0530
+Subject: [PATCH] Use the voice chosen on the page in live calls
+
+---
+ core/processors/cpp_backend.py | 13 ++++++++-----
+ 1 file changed, 8 insertions(+), 5 deletions(-)
+
+diff --git a/core/processors/cpp_backend.py b/core/processors/cpp_backend.py
+index 17ab57b..a3d0f63 100644
+--- a/core/processors/cpp_backend.py
++++ b/core/processors/cpp_backend.py
+@@ -303,7 +303,8 @@ class CppBackendWorker:
+         # 代价：前端切语言/音色/system_prompt 在双工内不再生效（要重启 worker 才换）。
+         if self._last_duplex_mode is False:
+             # [Local fix] a text/image chat left the engine in turn-based mode
+-            self._restart_engine(duplex_mode=True, lang=lang, system_content=system_content)
++            self._restart_engine(duplex_mode=True, lang=lang, system_content=system_content,
++                                 voice_audio=ref_audio_path)
+         self._last_duplex_mode = True
+         self._last_media_type = media_type
+         if lang:
+@@ -1049,14 +1050,14 @@ class CppBackendWorker:
+         return candidates[0]
+ 
+     def _restart_engine(self, duplex_mode: bool, media_type: int = 2, lang: Optional[str] = None,
+-                        system_content: Any = None) -> None:
++                        system_content: Any = None, voice_audio: Optional[str] = None) -> None:
+         """[Local fix] A second omni_init in one process leaks ~700 MB of GPU memory, which pushes
+         speech synthesis onto the CPU (18x slower). A fresh process always frees everything."""
+         self._stop_cpp_server()
+         self._reset_output_dir()
+         self._start_cpp_server()
+         self._call_omni_init(media_type=media_type, duplex_mode=duplex_mode, lang=lang,
+-                             system_content=system_content)
++                             system_content=system_content, voice_audio=voice_audio)
+         self._last_duplex_mode = duplex_mode
+         self._voice_pending = False
+ 
+@@ -1081,6 +1082,7 @@ class CppBackendWorker:
+         duplex_mode: bool = True,
+         lang: Optional[str] = None,
+         system_content: Any = None,
++        voice_audio: Optional[str] = None,
+     ) -> None:
+         tts_bin_dir = os.path.join(self.model_dir, "tts")
+         os.makedirs(self._output_dir, exist_ok=True)
+@@ -1096,8 +1098,9 @@ class CppBackendWorker:
+             "output_dir": self._output_dir,
+         }
+ 
+-        if self.ref_audio_path and os.path.exists(self.ref_audio_path):
+-            req_body["voice_audio"] = self.ref_audio_path
++        voice = voice_audio if voice_audio and os.path.exists(voice_audio) else self.ref_audio_path
++        if voice and os.path.exists(voice):
++            req_body["voice_audio"] = os.path.abspath(voice)
+ 
+         effective_lang = lang or self._last_lang
+         prompts = _build_prompts_from_content(system_content, duplex_mode, effective_lang)
+-- 
+2.34.1
+
