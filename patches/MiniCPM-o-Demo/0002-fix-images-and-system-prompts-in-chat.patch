@@ -1,0 +1,85 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: HiIamSanjay <sanjusumesh123@gmail.com>
+Date: Thu, 31 Dec 2026 11:09:42 +0530
+Subject: [PATCH] Fix images and system prompts in chat
+
+The engine used the first message as the system prompt slot, which dropped the user's image.
+Also report rejected input instead of answering about nothing.
+---
+ core/processors/cpp_backend.py | 27 ++++++++++++++++++++++++---
+ 1 file changed, 24 insertions(+), 3 deletions(-)
+
+diff --git a/core/processors/cpp_backend.py b/core/processors/cpp_backend.py
+index d8b62f7..e6faa44 100644
+--- a/core/processors/cpp_backend.py
++++ b/core/processors/cpp_backend.py
+@@ -787,10 +787,14 @@ class CppBackendWorker:
+         length_penalty = float(getattr(generation, "length_penalty", 1.1) or 1.1)
+         sampling = _sampling_from_generation(generation)
+ 
++        # [Local fix] system messages belong in the system prompt, not the user turn
++        def _is_system(m):
++            return getattr(m.role, "value", m.role) == "system"
+         self._call_update_session_config(
+             media_type=2,
+             duplex_mode=False,
+             voice_audio=self.ref_audio_path or "",
++            system_content=next((m.content for m in request.messages if _is_system(m)), None),
+             sampling=sampling,
+         )
+         self._reset_output_dir()
+@@ -799,6 +803,8 @@ class CppBackendWorker:
+         mixin = MiniCPMOProcessorMixin()
+         cnt = 0
+         for msg in request.messages:
++            if _is_system(msg):
++                continue
+             content = mixin._convert_content_to_model_format(msg.content)
+             for item in content:
+                 if isinstance(item, np.ndarray):
+@@ -807,7 +813,14 @@ class CppBackendWorker:
+                     self._cleanup_temp_files(temp_audio)
+                     cnt += 1
+                 elif isinstance(item, str):
+-                    pass
++                    if item:
++                        self._call_prefill("", "", cnt, text=item)
++                        cnt += 1
++                elif hasattr(item, "size"):
++                    temp_img = self._save_pil_image_to_temp(item, f"chat_{cnt}")
++                    self._call_prefill("", temp_img, cnt)
++                    self._cleanup_temp_files(temp_img)
++                    cnt += 1
+ 
+         resp = self._http_client.post(
+             f"{self._cpp_server_url}/v1/stream/decode",
+@@ -1170,8 +1183,16 @@ class CppBackendWorker:
+             raise RuntimeError(f"update_session_config failed: {resp.text}")
+         self._maybe_update_kv_cache_length(resp.json())
+ 
++        # [Local fix] The reset clears the system prompt, and the engine then consumes the
++        # next cnt=0 prefill as "system prompt + reference voice", dropping any user image or
++        # speech in it. Send that slot explicitly; user content is numbered from 1.
++        ref = voice_audio or self.ref_audio_path or ""
++        self._call_prefill(os.path.abspath(ref) if ref else "", "", 0, _system=True)
++
+     def _call_prefill(self, audio_path: str, img_path: str, cnt: int,
+-                      max_slice_nums: int = -1, text: str = "") -> None:
++                      max_slice_nums: int = -1, text: str = "", _system: bool = False) -> None:
++        if not _system and not self._last_duplex_mode:
++            cnt += 1  # [Local fix] 0 is reserved for the system prompt in turn-based modes
+         req_body: Dict[str, Any] = {
+             "audio_path_prefix": audio_path,
+             "img_path_prefix": img_path,
+@@ -1191,7 +1212,7 @@ class CppBackendWorker:
+         )
+         if resp.status_code != 200:
+             logger.error(f"prefill failed (cnt={cnt}): {resp.text}")
+-            return
++            raise RuntimeError(f"The engine rejected the input: {resp.text[:300]}")
+         try:
+             self._maybe_update_kv_cache_length(resp.json())
+         except Exception as e:
+-- 
+2.34.1
+
