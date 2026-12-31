@@ -1,0 +1,7 @@
+# Downloaded or built here, too large for git. Our changes to them are in patches/
+/models/
+/engine/
+/MiniCPM-o-Demo/
+/llama.cpp-omni/
+/engine_build.log
+__pycache__/
