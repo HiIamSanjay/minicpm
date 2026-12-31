@@ -1,0 +1,213 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: HiIamSanjay <sanjusumesh123@gmail.com>
+Date: Thu, 31 Dec 2026 11:09:42 +0530
+Subject: [PATCH] Fix slow and leftover speech between chats and calls
+
+Restart the engine when switching modes, because a second start in one process leaks GPU memory
+and pushes speech onto the CPU. Stop unfinished speech before the next reply.
+---
+ core/processors/cpp_backend.py | 60 +++++++++++++++++++++++++++++-----
+ gateway.py                     |  6 ++--
+ 2 files changed, 56 insertions(+), 10 deletions(-)
+
+diff --git a/core/processors/cpp_backend.py b/core/processors/cpp_backend.py
+index e6faa44..e039003 100644
+--- a/core/processors/cpp_backend.py
++++ b/core/processors/cpp_backend.py
+@@ -232,6 +232,7 @@ class CppBackendWorker:
+         self._round_number: int = 0
+         self._sent_wav_files: set = set()
+         self._last_kv_cache_length: int = 0
++        self._voice_pending: bool = False  # a voice reply was started and has not finished
+ 
+     # ================================================================
+     # Model loading (maps to omni_init)
+@@ -252,8 +253,8 @@ class CppBackendWorker:
+         )
+ 
+         self._start_cpp_server()
+-        self._call_omni_init(media_type=2, duplex_mode=True)
+-        self._last_duplex_mode = True
++        self._call_omni_init(media_type=2, duplex_mode=False)  # [Local fix] chat mode first
++        self._last_duplex_mode = False
+ 
+         self.state.status = WorkerStatus.IDLE
+         logger.info(f"[GPU {self.gpu_id}] C++ backend ready")
+@@ -300,6 +301,9 @@ class CppBackendWorker:
+         # 之后第一次 user audio prefill 会让 server 段错误。
+         # 直接复用 load_model() 时 omni_init 建立好的 duplex 状态。
+         # 代价：前端切语言/音色/system_prompt 在双工内不再生效（要重启 worker 才换）。
++        if self._last_duplex_mode is False:
++            # [Local fix] a text/image chat left the engine in turn-based mode
++            self._restart_engine(duplex_mode=True, lang=lang, system_content=system_content)
+         self._last_duplex_mode = True
+         self._last_media_type = media_type
+         if lang:
+@@ -490,13 +494,13 @@ class CppBackendWorker:
+                 return any(os.path.exists(p) for p in flag_paths)
+ 
+             if not _flag_exists():
+-                for _ in range(20):
++                for _ in range(2):  # [Local fix] was 10 s; the process is restarted right after anyway
+                     time.sleep(0.5)
+                     if _flag_exists():
+                         break
+                 else:
+                     logger.warning(
+-                        "full_reinit: T2W completion flag not seen within 10s, proceeding; "
++                        "full_reinit: T2W completion flag not seen within 1s, proceeding; "
+                         f"checked_paths={flag_paths}"
+                     )
+         try:
+@@ -504,8 +508,9 @@ class CppBackendWorker:
+             self._stop_cpp_server()
+             logger.info("full_reinit: restarting llama-server...")
+             self._start_cpp_server()
+-            self._call_omni_init(media_type=2, duplex_mode=True)
+-            self._last_duplex_mode = True
++            self._call_omni_init(media_type=2, duplex_mode=False)
++            self._last_duplex_mode = False
++            self._voice_pending = False
+             self._last_media_type = 2
+             logger.info("full_reinit: omni context re-initialized successfully")
+         except Exception as e:
+@@ -615,6 +620,7 @@ class CppBackendWorker:
+                     pass
+ 
+         sse_text_pieces = []
++        self._voice_pending = bool(generate_audio)
+         try:
+             with self._http_client.stream(
+                 "POST",
+@@ -622,6 +628,7 @@ class CppBackendWorker:
+                 json={
+                     "stream": True,
+                     "round_idx": cur_round,
++                    "generate_audio": bool(generate_audio),
+                     "length_penalty": float(length_penalty),
+                 },
+                 timeout=600.0,
+@@ -712,6 +719,7 @@ class CppBackendWorker:
+                     )
+                     chunk_idx += 1
+                     audio_chunk_count += 1
++                self._voice_pending = False
+                 break
+ 
+             time.sleep(0.15)
+@@ -882,6 +890,8 @@ class CppBackendWorker:
+         if reset_context:
+             self._reset_output_dir()
+             self._round_number = 0
++        else:
++            self._flush_unfinished_voice()
+ 
+         cnt = self._round_number
+         prefill_msgs: List[Dict[str, Any]] = []
+@@ -916,12 +926,14 @@ class CppBackendWorker:
+     def chat_non_streaming_generate(self, session_id, **kwargs):
+         """Chat 非流式生成"""
+         cur_round = self._round_number
++        generate_audio = bool(kwargs.get("generate_audio", True))
+         length_penalty = float(kwargs.get("length_penalty", 1.1) or 1.1)
+         resp = self._http_client.post(
+             f"{self._cpp_server_url}/v1/stream/decode",
+             json={
+                 "stream": True,
+                 "round_idx": cur_round,
++                "generate_audio": generate_audio,
+                 "length_penalty": length_penalty,
+             },
+             timeout=600.0,
+@@ -929,6 +941,8 @@ class CppBackendWorker:
+         self._round_number += 1
+ 
+         sse_text = self._parse_sse_text(resp.text) if resp.status_code == 200 else ""
++        if not generate_audio:
++            return sse_text
+         wav_b64, _ = self._collect_wav_output(sse_text=sse_text)
+ 
+         if wav_b64:
+@@ -1034,6 +1048,33 @@ class CppBackendWorker:
+                 return c
+         return candidates[0]
+ 
++    def _restart_engine(self, duplex_mode: bool, media_type: int = 2, lang: Optional[str] = None,
++                        system_content: Any = None) -> None:
++        """[Local fix] A second omni_init in one process leaks ~700 MB of GPU memory, which pushes
++        speech synthesis onto the CPU (18x slower). A fresh process always frees everything."""
++        self._stop_cpp_server()
++        self._reset_output_dir()
++        self._start_cpp_server()
++        self._call_omni_init(media_type=media_type, duplex_mode=duplex_mode, lang=lang,
++                             system_content=system_content)
++        self._last_duplex_mode = duplex_mode
++        self._voice_pending = False
++
++    def _flush_unfinished_voice(self) -> bool:
++        """[Local fix] Stop speech left over from an interrupted reply. True when nothing is left."""
++        if not self._voice_pending:
++            return True
++        self._http_client.post(f"{self._cpp_server_url}/v1/stream/break", json={"reason": "flush"}, timeout=10.0)
++        deadline = time.time() + 3.0
++        while time.time() < deadline:
++            rd = self._find_latest_round_dir()
++            if rd and os.path.exists(os.path.join(rd, "tts_wav", "generation_done.flag")):
++                self._voice_pending = False
++                return True
++            time.sleep(0.1)
++        self._voice_pending = False
++        return False
++
+     def _call_omni_init(
+         self,
+         media_type: int = 2,
+@@ -1114,9 +1155,9 @@ class CppBackendWorker:
+             # media_type 变化不需要重建——vision context 常驻，按需使用即可
+             logger.info(
+                 f"duplex mode changed ({self._last_duplex_mode} -> {duplex_mode}), "
+-                "calling omni_init for clean restart"
++                "restarting the engine"
+             )
+-            self._call_omni_init(
++            self._restart_engine(
+                 media_type=media_type,
+                 duplex_mode=duplex_mode,
+                 lang=lang,
+@@ -1127,6 +1168,9 @@ class CppBackendWorker:
+ 
+         self._last_duplex_mode = duplex_mode
+         self._last_media_type = media_type
++        if not self._flush_unfinished_voice():
++            self._restart_engine(duplex_mode=duplex_mode, media_type=media_type, lang=lang,
++                                 system_content=system_content)
+ 
+         # Same mode — lightweight reset via break + update_session_config
+         try:
+diff --git a/gateway.py b/gateway.py
+index c79a836..6993b2b 100644
+--- a/gateway.py
++++ b/gateway.py
+@@ -553,7 +553,8 @@ async def half_duplex_ws(ws: WebSocket, session_id: str):
+ 
+         if worker:
+             duration = (datetime.now() - task_start).total_seconds() if task_start else 0
+-            worker_pool.release_worker(worker, request_type="half_duplex_audio", duration_s=duration)
++            worker_pool.release_worker(worker, request_type="half_duplex_audio", duration_s=duration,
++                                       post_release_status=GatewayWorkerStatus.LOADING)  # [Local fix] the engine reloads after a session
+             logger.info(f"Half-Duplex WS ended: session={session_id}, Worker released ({duration:.1f}s)")
+ 
+ 
+@@ -690,7 +691,8 @@ async def half_duplex_omni_ws(ws: WebSocket, session_id: str):
+ 
+         if worker:
+             duration = (datetime.now() - task_start).total_seconds() if task_start else 0
+-            worker_pool.release_worker(worker, request_type="half_duplex_omni", duration_s=duration)
++            worker_pool.release_worker(worker, request_type="half_duplex_omni", duration_s=duration,
++                                       post_release_status=GatewayWorkerStatus.LOADING)  # [Local fix] the engine reloads after a session
+             logger.info(f"Half-Duplex-Omni WS ended: session={session_id}, Worker released ({duration:.1f}s)")
+ 
+ 
+-- 
+2.34.1
+

@@ -1,0 +1,66 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: HiIamSanjay <sanjusumesh123@gmail.com>
+Date: Thu, 31 Dec 2026 11:09:42 +0530
+Subject: [PATCH] Skip speech entirely for text-only replies
+
+Speech was still generated in the background and leaked into the next reply.
+---
+ tools/omni/omni.cpp     | 4 ++--
+ tools/omni/omni.h       | 1 +
+ tools/server/server.cpp | 6 ++++++
+ 3 files changed, 9 insertions(+), 2 deletions(-)
+
+diff --git a/tools/omni/omni.cpp b/tools/omni/omni.cpp
+index 85eda49..e4983ef 100644
+--- a/tools/omni/omni.cpp
++++ b/tools/omni/omni.cpp
+@@ -9387,7 +9387,7 @@ bool stream_decode(struct omni_context * ctx_omni, std::string debug_dir, int ro
+ 
+     // 只有启用 TTS 时才设置 speek_done 为 false
+     if (ctx_omni->use_tts) {
+-        ctx_omni->speek_done = false;
++        ctx_omni->speek_done = ctx_omni->mute_speech && !ctx_omni->duplex_mode;
+     }
+     
+     // 🔧 [对齐 Python MiniCPM-o-4_5-latest] 根据模式设置不同的 assistant generation prompt
+@@ -9762,7 +9762,7 @@ bool stream_decode(struct omni_context * ctx_omni, std::string debug_dir, int ro
+         if (ctx_omni->async){
+             fflush(stdout);
+             
+-            if (ctx_omni->use_tts && ctx_omni->tts_thread_info && (!response.empty() || llm_finish)) {
++            if (ctx_omni->use_tts && !ctx_omni->mute_speech && ctx_omni->tts_thread_info && (!response.empty() || llm_finish)) {
+                 // LLM chunk timing
+                 auto llm_chunk_time = std::chrono::high_resolution_clock::now();
+                 auto llm_elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+diff --git a/tools/omni/omni.h b/tools/omni/omni.h
+index 6d0fd97..7855b84 100644
+--- a/tools/omni/omni.h
++++ b/tools/omni/omni.h
+@@ -290,6 +290,7 @@ struct omni_context {
+     // 当前是以「语音通话」还是「视频通话」模式进入的，0 = 语音，1 = 视频；
+     int media_type = 0;
+     int use_tts = false;
++    bool mute_speech = false; // [local] text-only reply: do not queue any speech for this decode
+     std::string tts_bin_dir = "";
+     std::string ref_audio_path = "";  // 参考音频路径（用于音色克隆）
+     
+diff --git a/tools/server/server.cpp b/tools/server/server.cpp
+index 6f5589e..0e63fb2 100644
+--- a/tools/server/server.cpp
++++ b/tools/server/server.cpp
+@@ -5690,6 +5690,12 @@ int main(int argc, char ** argv) {
+             SRV_INF("%s: length_penalty set to %.3f\n", __func__, lp);
+         }
+ 
++        // [local] generate_audio=false: text-only reply, no hidden speech left over for the next one
++        {
++            std::lock_guard<std::mutex> lock(ctx_server.octx_mutex);
++            ctx_server.octx->mute_speech = !json_value(data, "generate_audio", true);
++        }
++
+         if (!stream) {
+             bool ok = false;
+             {
+-- 
+2.34.1
+
