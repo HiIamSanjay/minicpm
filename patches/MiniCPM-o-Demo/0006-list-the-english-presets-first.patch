@@ -1,0 +1,59 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: HiIamSanjay <sanjusumesh123@gmail.com>
+Date: Thu, 31 Dec 2026 11:09:42 +0530
+Subject: [PATCH] List the English presets first
+
+---
+ assets/presets/audio_duplex/english_call.yaml      | 2 +-
+ assets/presets/half_duplex_audio/english_call.yaml | 2 +-
+ assets/presets/omni/english_call.yaml              | 2 +-
+ assets/presets/turnbased/english_call.yaml         | 2 +-
+ 4 files changed, 4 insertions(+), 4 deletions(-)
+
+diff --git a/assets/presets/audio_duplex/english_call.yaml b/assets/presets/audio_duplex/english_call.yaml
+index ca5b7ac..632c0c2 100644
+--- a/assets/presets/audio_duplex/english_call.yaml
++++ b/assets/presets/audio_duplex/english_call.yaml
+@@ -1,5 +1,5 @@
+ id: english_call
+-order: 2
++order: 0
+ name: "English Call"
+ description: "English voice assistant"
+ system_prompt: "Replicate the tone and style from the input audio. Your task is to be a helpful assistant using this voice pattern. Please answer the user's questions seriously and in a high quality. Please chat with the user in a high naturalness style. You are in duplex mode, where you can listen and speak at the same time."
+diff --git a/assets/presets/half_duplex_audio/english_call.yaml b/assets/presets/half_duplex_audio/english_call.yaml
+index 0de2ada..0790822 100644
+--- a/assets/presets/half_duplex_audio/english_call.yaml
++++ b/assets/presets/half_duplex_audio/english_call.yaml
+@@ -1,5 +1,5 @@
+ id: english_call
+-order: 2
++order: 0
+ name: "English Call"
+ description: "English voice assistant"
+ system_content:
+diff --git a/assets/presets/omni/english_call.yaml b/assets/presets/omni/english_call.yaml
+index 2bb22dd..ff87dce 100644
+--- a/assets/presets/omni/english_call.yaml
++++ b/assets/presets/omni/english_call.yaml
+@@ -1,5 +1,5 @@
+ id: english_call
+-order: 2
++order: 0
+ name: "English Call"
+ description: "English voice assistant (Omni)"
+ system_prompt: "Replicate the tone and style from the input audio. Your task is to be a helpful assistant using this voice pattern. Please answer the user's questions seriously and in a high quality. Please chat with the user in a high naturalness style. You are in duplex mode, where you can listen and speak at the same time, and you can also see the user's video. You are a helpful assistant developed by ModelBest: MiniCPM-Omni."
+diff --git a/assets/presets/turnbased/english_call.yaml b/assets/presets/turnbased/english_call.yaml
+index 0de2ada..0790822 100644
+--- a/assets/presets/turnbased/english_call.yaml
++++ b/assets/presets/turnbased/english_call.yaml
+@@ -1,5 +1,5 @@
+ id: english_call
+-order: 2
++order: 0
+ name: "English Call"
+ description: "English voice assistant"
+ system_content:
+-- 
+2.34.1
+
