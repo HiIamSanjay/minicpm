@@ -1,0 +1,161 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: HiIamSanjay <sanjusumesh123@gmail.com>
+Date: Thu, 31 Dec 2026 11:09:42 +0530
+Subject: [PATCH] Stop live calls going silent after one reply
+
+Track whether the user has spoken and is waiting, and lean towards answering only then.
+---
+ core/processors/cpp_backend.py | 12 +++++++-
+ core/processors/reply_nudge.py | 52 ++++++++++++++++++++++++++++++++++
+ worker.py                      |  4 ++-
+ 3 files changed, 66 insertions(+), 2 deletions(-)
+ create mode 100644 core/processors/reply_nudge.py
+
+diff --git a/core/processors/cpp_backend.py b/core/processors/cpp_backend.py
+index a3d0f63..66b1417 100644
+--- a/core/processors/cpp_backend.py
++++ b/core/processors/cpp_backend.py
+@@ -32,6 +32,8 @@ from enum import Enum
+ 
+ import numpy as np
+ 
++from core.processors.reply_nudge import ReplyNudge
++
+ logger = logging.getLogger("cpp_backend")
+ 
+ _AUDIO_INPUT_SR = 16000
+@@ -295,6 +297,8 @@ class CppBackendWorker:
+         self._round_number = 0
+         self._sent_wav_files = set()
+         self._duplex_length_penalty = float(length_penalty)
++        self._nudge = ReplyNudge()
++        self._speak_bias = 0.0
+ 
+         # [BUG FIX 3] duplex_prepare 完全跳过 _call_update_session_config。
+         # 该调用会清空 LLM/TTS KV cache，把 omni_init 时已 prefill 的 system prompt 全部丢掉，
+@@ -328,6 +332,7 @@ class CppBackendWorker:
+         temp_audio = ""
+         if audio_waveform is not None and len(audio_waveform) > 0:
+             temp_audio = self._save_audio_to_temp(audio_waveform, f"duplex_{cnt}")
++            self._speak_bias = self._nudge.hear(audio_waveform)
+ 
+         temp_image = ""
+         n_vision_images = 0
+@@ -357,6 +362,7 @@ class CppBackendWorker:
+             json={
+                 "stream": True,
+                 "length_penalty": float(self._duplex_length_penalty),
++                "speak_bias": -100.0 if force_listen else self._speak_bias,
+             },
+             timeout=600.0,
+         )
+@@ -392,6 +398,8 @@ class CppBackendWorker:
+                 #     end_of_turn = True
+ 
+         text = "".join(texts)
++        if text.strip():
++            self._nudge.replied()
+         cost_all_ms = (time.perf_counter() - t0) * 1000
+ 
+         return DuplexGenerateResult(
+@@ -1002,7 +1010,7 @@ class CppBackendWorker:
+             try:
+                 for line in self._cpp_process.stdout:
+                     stripped = line.rstrip()
+-                    if any(kw in stripped for kw in ("TTS", "T2W", "LLM->TTS", "wav_", "tts_thread", "generate_audio", "speek_done", "break_event", "lang", "language", "omni_set_language", "prefill", "change")):
++                    if any(kw in stripped for kw in ("TTS", "T2W", "LLM->TTS", "wav_", "tts_thread", "generate_audio", "speek_done", "break_event", "lang", "language", "omni_set_language", "prefill", "change", "SPEAK_MARGIN")):
+                         logger.info(f"[CPP] {stripped}")
+                     else:
+                         logger.debug(f"[CPP] {stripped}")
+@@ -1445,6 +1453,8 @@ class CppBackendWorker:
+                     if data.dtype != np.float32:
+                         data = data.astype(np.float32)
+                     all_audio.append(data)
++                    if self._last_duplex_mode and getattr(self, "_nudge", None):
++                        self._nudge.ai_audio(len(data) / sr)
+                     self._sent_wav_files.add(wf)
+             except Exception:
+                 pass
+diff --git a/core/processors/reply_nudge.py b/core/processors/reply_nudge.py
+new file mode 100644
+index 0000000..121403b
+--- /dev/null
++++ b/core/processors/reply_nudge.py
+@@ -0,0 +1,52 @@
++"""[Local fix] Stops live calls going silent.
++
++Every second the model picks "speak" or "keep listening". After a question the two scores are
++often almost equal, and if "listen" wins by a hair the model then stays quiet for good. This
++tracks whether the user has spoken since the last reply and is now waiting, and returns a small
++bias towards answering. In every other situation the bias is 0, so it does not talk unprompted.
++"""
++import os
++
++import numpy as np
++
++WIN = 1024  # samples per voice-detector step (64 ms at 16 kHz)
++GAIN, THRESHOLD = 4.0, 0.35  # tuned on faint, echoey speech; 1.0/0.5 missed a third of faint speech
++ECHO_TAIL_S = 0.4    # playback delay and room echo after the AI stops
++MIN_VOICE_S = 0.25   # ignore coughs and clicks
++PAUSE_S = 0.9        # shorter gaps count as "still talking"; 0.4 cut in on mid-sentence pauses
++SOON_S, GIVE_UP_S = 1.5, 6.0
++BIAS_SOON, BIAS_WAITING = 1.5, 3.0  # typical score in silence is -4 to -6, after a question -2 to +1
++
++STRENGTH = float(os.environ.get("MINICPM_NUDGE", "1"))  # 0 = off
++
++
++class ReplyNudge:
++    def __init__(self) -> None:
++        from vad.vad import get_vad_model
++        self._model = get_vad_model()
++        self._state = self._model.get_initial_state(1)
++        self._voice = self._quiet = 0.0
++        self._now, self._ai_until = 0.0, -1.0  # call time in seconds of audio
++
++    def ai_audio(self, seconds: float) -> None:
++        """The AI's own voice may leak into the microphone, so speech is ignored while it plays."""
++        self._ai_until = max(self._ai_until, self._now) + seconds
++
++    def replied(self) -> None:
++        self._voice = self._quiet = 0.0
++
++    def hear(self, audio: np.ndarray) -> float:
++        """Feed one chunk of microphone audio; returns the bias to use for this chunk."""
++        for i in range(0, len(audio) - WIN + 1, WIN):
++            p, self._state = self._model(np.clip(audio[i:i + WIN] * GAIN, -1, 1), self._state, 16000)
++            if float(np.squeeze(p)) > THRESHOLD and self._now + i / 16000 >= self._ai_until + ECHO_TAIL_S:
++                self._voice += WIN / 16000
++                self._quiet = 0.0
++            else:
++                self._quiet += WIN / 16000
++        self._now += len(audio) / 16000
++        if self._quiet > GIVE_UP_S:
++            self._voice = 0.0
++        if self._voice < MIN_VOICE_S or self._quiet < PAUSE_S:
++            return 0.0
++        return (BIAS_SOON if self._quiet < SOON_S else BIAS_WAITING) * STRENGTH
+diff --git a/worker.py b/worker.py
+index ebffef4..556ddf8 100644
+--- a/worker.py
++++ b/worker.py
+@@ -2186,6 +2186,7 @@ async def duplex_ws(ws: WebSocket):
+         # 解码音频
+         audio_bytes = base64.b64decode(audio_b64)
+         audio_waveform = np.frombuffer(audio_bytes, dtype=np.float32)
++        mic_level = float(np.sqrt(np.mean(audio_waveform ** 2))) if audio_waveform.size else 0.0
+ 
+         # 录制：保存用户音频 chunk
+         user_audio_rel: Optional[str] = None
+@@ -2261,7 +2262,8 @@ async def duplex_ws(ws: WebSocket):
+                 logger.info(
+                     f"[GPU {worker.gpu_id}] LISTEN t={result.current_time} wall={wall_clock_ms:.0f}ms | "
+                     f"prefill={prefill_ms:.0f} generate={total:.0f}ms kv={kv_cache_len} | "
+-                    f"vimg={n_vision_images} vtok={vision_tok}"
++                    f"vimg={n_vision_images} vtok={vision_tok} mic={mic_level:.4f} "
++                    f"nudge={getattr(worker, '_speak_bias', 0.0):.1f}"
+                 )
+ 
+             result_dict = result.model_dump()
+-- 
+2.34.1
+

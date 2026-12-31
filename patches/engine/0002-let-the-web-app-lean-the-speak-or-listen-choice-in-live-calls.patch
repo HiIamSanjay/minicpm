@@ -1,0 +1,63 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: HiIamSanjay <sanjusumesh123@gmail.com>
+Date: Thu, 31 Dec 2026 11:09:42 +0530
+Subject: [PATCH] Let the web app lean the speak-or-listen choice in live calls
+
+The two scores are often nearly equal after a question. Log how close they are and apply
+the bias sent with each request.
+---
+ tools/omni/omni.cpp     | 12 ++++++++++++
+ tools/omni/omni.h       |  1 +
+ tools/server/server.cpp |  1 +
+ 3 files changed, 14 insertions(+)
+
+diff --git a/tools/omni/omni.cpp b/tools/omni/omni.cpp
+index e4983ef..41ad86d 100644
+--- a/tools/omni/omni.cpp
++++ b/tools/omni/omni.cpp
+@@ -9535,6 +9535,18 @@ bool stream_decode(struct omni_context * ctx_omni, std::string debug_dir, int ro
+                 llama_token sampled_token = 0;
+                 {
+                     std::lock_guard<std::mutex> llama_lock(ctx_omni->llama_mtx);
++                    // [Local] The first token of each second decides "speak" or "keep listening". Log how
++                    // close it is (>0 = wants to speak), then apply the caller's bias to that choice.
++                    if (ctx_omni->duplex_mode && total_tokens_generated == 0 && il == 0) {
++                        float * lg = llama_get_logits_ith(ctx_omni->ctx_llama, -1);
++                        if (lg && ctx_omni->special_token_listen >= 0) {
++                            const int nv = llama_vocab_n_tokens(llama_model_get_vocab(llama_get_model(ctx_omni->ctx_llama)));
++                            float best = -1e9f; int bi = -1;
++                            for (int k = 0; k < nv; k++) if (k != ctx_omni->special_token_listen && lg[k] > best) { best = lg[k]; bi = k; }
++                            print_with_timestamp("SPEAK_MARGIN %.2f top=%d speak=%d\n", best - lg[ctx_omni->special_token_listen], bi, ctx_omni->special_token_speak);
++                            lg[ctx_omni->special_token_listen] -= ctx_omni->speak_bias;
++                        }
++                    }
+                     // 使用新函数获取token文本、hidden state和token ID
+                     tmp = llama_loop_with_hidden_and_token(ctx_omni, ctx_omni->params, ctx_omni->ctx_sampler, ctx_omni->n_past, hidden_states, sampled_token);
+                 }
+diff --git a/tools/omni/omni.h b/tools/omni/omni.h
+index 7855b84..1d78271 100644
+--- a/tools/omni/omni.h
++++ b/tools/omni/omni.h
+@@ -290,6 +290,7 @@ struct omni_context {
+     // 当前是以「语音通话」还是「视频通话」模式进入的，0 = 语音，1 = 视频；
+     int media_type = 0;
+     int use_tts = false;
++    float speak_bias = 0.0f;  // [local] live calls: lean towards speaking (>0) or listening (<0) for this decode
+     bool mute_speech = false; // [local] text-only reply: do not queue any speech for this decode
+     std::string tts_bin_dir = "";
+     std::string ref_audio_path = "";  // 参考音频路径（用于音色克隆）
+diff --git a/tools/server/server.cpp b/tools/server/server.cpp
+index 0e63fb2..085228a 100644
+--- a/tools/server/server.cpp
++++ b/tools/server/server.cpp
+@@ -5694,6 +5694,7 @@ int main(int argc, char ** argv) {
+         {
+             std::lock_guard<std::mutex> lock(ctx_server.octx_mutex);
+             ctx_server.octx->mute_speech = !json_value(data, "generate_audio", true);
++            ctx_server.octx->speak_bias  = json_value(data, "speak_bias", 0.0f);
+         }
+ 
+         if (!stream) {
+-- 
+2.34.1
+
