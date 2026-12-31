@@ -14,7 +14,7 @@ stop(){
   local p kids=""
   if alive "$RUN/gateway.pid" gateway.py; then kill "$(cat "$RUN/gateway.pid")"; fi
   if alive "$RUN/worker.pid" worker.py; then
-    p=$(cat "$RUN/worker.pid"); kids=$(pgrep -P "$p" -f llama-omni-server || true); kill "$p"
+    p=$(cat "$RUN/worker.pid"); kids=$(pgrep -P "$p" -f build/bin/llama-server || true); kill "$p"
     for _ in $(seq 20); do kill -0 "$p" 2>/dev/null || break; sleep 0.5; done; kill -9 "$p" 2>/dev/null || true
     for k in $kids; do kill "$k" 2>/dev/null || true; done
     for k in $kids; do for _ in $(seq 20); do kill -0 "$k" 2>/dev/null || break; sleep 0.5; done; kill -9 "$k" 2>/dev/null || true; done
@@ -26,17 +26,23 @@ start(){
   stop >/dev/null
   for p in "$PORT" $WPORT $CPORT; do
     if ss -ltnH "sport = :$p" | grep -q .; then echo "Port $p is used by another program."; exit 1; fi; done
+  # Stop early with a clear message if something else is using the GPU memory this needs.
+  free=$(nvidia-smi --query-gpu=memory.free --format=csv,noheader,nounits | head -1)
+  if [ "${NGL:-99}" -ge 99 ] && [ "$QUANT" = Q8_0 ] && [ "$free" -lt 14800 ]; then
+    echo "Only ${free} MB of GPU memory is free; about 14800 MB is needed. Close other GPU programs first:"
+    nvidia-smi --query-compute-apps=pid,used_memory,process_name --format=csv,noheader | cut -c1-150; exit 1; fi
   [ -f "$ROOT/models/MiniCPM-o-4_5-gguf/MiniCPM-o-4_5-$QUANT.gguf" ] || { echo "Model missing. Run: QUANT=$QUANT ./download_models.sh"; exit 1; }
   # Regenerated on every start so the folder can be moved.
-  "$PY" - "$ROOT" "$QUANT" "$PORT" "$WPORT" "$CPORT" "${CTX:-8192}" <<'P'
+  "$PY" - "$ROOT" "$QUANT" "$PORT" "$WPORT" "$CPORT" "${CTX:-8192}" "${NGL:-99}" <<'P'
 import json,sys
-root,q,port,wport,cport,ctx=sys.argv[1:]
+root,q,port,wport,cport,ctx,ngl=sys.argv[1:]
 c=json.load(open(f"{root}/MiniCPM-o-Demo/config.example.json"))
 c["backend"]="cpp"
 c["service"].update(gateway_port=int(port),worker_base_port=int(wport),num_workers=1)
+c["audio"]["ref_audio_path"]=f"{root}/MiniCPM-o-Demo/assets/ref_audio/ref_minicpm_signature.wav"  # engine needs an absolute path
 c["recording"]={"enabled":False}   # upstream default saves every chat and image to disk
-c["cpp_backend"]={"llamacpp_root":f"{root}/llama.cpp-omni","model_dir":f"{root}/models/MiniCPM-o-4_5-gguf",
-  "llm_model":f"MiniCPM-o-4_5-{q}.gguf","cpp_server_port":int(cport),"ctx_size":int(ctx),"n_gpu_layers":99}
+c["cpp_backend"]={"llamacpp_root":f"{root}/engine","model_dir":f"{root}/models/MiniCPM-o-4_5-gguf",
+  "llm_model":f"MiniCPM-o-4_5-{q}.gguf","cpp_server_port":int(cport),"ctx_size":int(ctx),"n_gpu_layers":int(ngl)}
 json.dump(c,open(f"{root}/MiniCPM-o-Demo/config.json","w"),indent=2)
 P
   cd "$DEMO"; export PYTHONPATH=. LD_LIBRARY_PATH="/usr/local/cuda-12.8/lib64"  # ignore ROS and other CUDA versions
