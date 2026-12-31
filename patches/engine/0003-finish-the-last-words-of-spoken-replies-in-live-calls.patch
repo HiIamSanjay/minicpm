@@ -1,0 +1,103 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: HiIamSanjay <sanjusumesh123@gmail.com>
+Date: Thu, 31 Dec 2026 11:09:42 +0530
+Subject: [PATCH] Finish the last words of spoken replies in live calls
+
+Text ran ahead of the voice and the last step was limited to about one second, so endings were
+dropped. Pace the text like the original model code and give the last step the time it needs.
+---
+ tools/omni/omni.cpp | 36 ++++++++++++++++++++++++++++++++----
+ tools/omni/omni.h   |  1 +
+ 2 files changed, 33 insertions(+), 4 deletions(-)
+
+diff --git a/tools/omni/omni.cpp b/tools/omni/omni.cpp
+index 41ad86d..9ad7976 100644
+--- a/tools/omni/omni.cpp
++++ b/tools/omni/omni.cpp
+@@ -1043,6 +1043,20 @@ static const char * llama_loop(struct omni_context * ctx_omni, common_params *pa
+ static const char * sample_with_hidden_and_token(struct common_sampler * smpl, struct omni_context * ctx_omni, common_params* params, int * n_past, float *& hidden_states, llama_token & token_id) {
+     float * logits = llama_get_logits_ith(ctx_omni->ctx_llama, -1);
+     
++    // [Local fix] Same as the original StreamDecoder.decode(): whether this second's text ends here
++    // (<|chunk_eos|>) is drawn from the untouched probabilities. Penalties and a low temperature made
++    // it too rare, so text ran far ahead of the voice, which then skipped words and lost endings.
++    bool end_chunk = false;
++    if (ctx_omni->duplex_mode && logits != nullptr && ctx_omni->special_token_chunk_eos >= 0) {
++        static std::mt19937 rng{std::random_device{}()};
++        const int nv = llama_vocab_n_tokens(llama_model_get_vocab(llama_get_model(ctx_omni->ctx_llama)));
++        const float mx = *std::max_element(logits, logits + nv);
++        double sum = 0.0;
++        for (int k = 0; k < nv; k++) sum += std::exp((double) (logits[k] - mx));
++        const double p_end = std::exp((double) (logits[ctx_omni->special_token_chunk_eos] - mx)) / sum;
++        end_chunk = std::uniform_real_distribution<double>(0.0, 1.0)(rng) < p_end;
++    }
++
+     // 🔧 [双工模式] 在采样前调整 logits
+     if (ctx_omni->duplex_mode) {
+         if (logits != nullptr) {
+@@ -1094,9 +1108,12 @@ static const char * sample_with_hidden_and_token(struct common_sampler * smpl, s
+         }
+     }
+     
+-    const llama_token id = common_sampler_sample(smpl, ctx_omni->ctx_llama, -1);
++    const llama_token id = end_chunk ? ctx_omni->special_token_chunk_eos : common_sampler_sample(smpl, ctx_omni->ctx_llama, -1);
+     token_id = id;  // 保存token ID
+-    common_sampler_accept(smpl, id, true);
++    // [Local fix] Control tokens repeat every second by design; as in the original, never penalize them.
++    if (!ctx_omni->duplex_mode || get_token_type(ctx_omni, id) == OmniTokenType::NORMAL) {
++        common_sampler_accept(smpl, id, true);
++    }
+     static std::string ret;
+     if (llama_vocab_is_eog(llama_model_get_vocab(llama_get_model(ctx_omni->ctx_llama)), id)) {
+         ret = "</s>";
+@@ -5262,7 +5279,16 @@ static bool generate_audio_tokens_local(
+     // 🔧 [单双工适配] max_audio_tokens:
+     // - 双工模式: 26 (与 Python 对齐，max_token_per_chunk = 25 + 1)
+     // - 单工模式: 500 (允许更长的生成，靠 EOS 结束)
+-    const int max_audio_tokens = ctx_omni->duplex_mode ? 26 : 500;
++    // [Local fix] The last step of a live-call reply must finish the sentence. With a fixed 26 tokens
++    // (~1 s) whatever had not been spoken yet was dropped. Allow what the unspoken text needs (about
++    // 9 audio tokens per text token, 25 per second), but no more: without a limit it can babble on.
++    if (ctx_omni->tts_all_generated_tokens.empty()) ctx_omni->tts_turn_text_tokens = 0;
++    ctx_omni->tts_turn_text_tokens += n_tokens;
++    int max_audio_tokens = 500;
++    if (ctx_omni->duplex_mode) {
++        const int unspoken = ctx_omni->tts_turn_text_tokens * 9 + 25 - (int) ctx_omni->tts_all_generated_tokens.size();
++        max_audio_tokens = is_end_of_turn ? std::min(500, std::max(26, unspoken)) : 26;
++    }
+     print_with_timestamp("TTS Local: mode=%s, max_audio_tokens=%d\n", 
+                          ctx_omni->duplex_mode ? "duplex" : "simplex", max_audio_tokens);
+     
+@@ -5404,6 +5430,7 @@ static bool generate_audio_tokens_local(
+     std::vector<int32_t> stream_buffer;
+     
+     for (int t = 0; t < max_audio_tokens; ++t) {
++        if (ctx_omni->duplex_mode && is_end_of_turn && ctx_omni->break_event.load()) break;  // [Local fix] call ended
+         // 🔧 [差异1修复] 计算 force_no_eos
+         // Python generate_chunk: if force_no_stop or t < min_new_tokens: logits[:, eos_token] = -torch.inf
+         // 如果还没达到 min_new_tokens，阻止 EOS 被采样（在采样前设置 EOS logit 为 -inf）
+@@ -9717,7 +9744,8 @@ bool stream_decode(struct omni_context * ctx_omni, std::string debug_dir, int ro
+         }
+         
+         // add </unit> token after each chunk
+-        if (ctx_omni->duplex_mode && ctx_omni->special_token_unit_end >= 0) {
++        // [Local fix] only when this second is finished, not after every 10 tokens in the middle of it
++        if (ctx_omni->duplex_mode && llm_finish && ctx_omni->special_token_unit_end >= 0) {
+             std::lock_guard<std::mutex> llama_lock(ctx_omni->llama_mtx);
+             // Feed </unit> token to model (update KV cache)
+             std::vector<llama_token> unit_end_tokens = {ctx_omni->special_token_unit_end};
+diff --git a/tools/omni/omni.h b/tools/omni/omni.h
+index 1d78271..0df3678 100644
+--- a/tools/omni/omni.h
++++ b/tools/omni/omni.h
+@@ -290,6 +290,7 @@ struct omni_context {
+     // 当前是以「语音通话」还是「视频通话」模式进入的，0 = 语音，1 = 视频；
+     int media_type = 0;
+     int use_tts = false;
++    int tts_turn_text_tokens = 0;  // [local] live calls: text tokens handed to the voice in this reply
+     float speak_bias = 0.0f;  // [local] live calls: lean towards speaking (>0) or listening (<0) for this decode
+     bool mute_speech = false; // [local] text-only reply: do not queue any speech for this decode
+     std::string tts_bin_dir = "";
+-- 
+2.34.1
+

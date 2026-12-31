@@ -85,6 +85,8 @@ async def main():
         print(name)
         try:
             t,a=await call(path,prep,q,step,ls,vid,half); save("live_"+key,a); check(name+": right answer",all(any(o in t.lower() for o in w.split("|")) for w in ([want] if isinstance(want,str) else want))); check(name+": spoken reply",len(a)>12000)
+            if key=="audio":
+                h=await transcribe(a); w=lambda x: "".join(c for c in x.lower() if c.isalnum()); check(name+": last words spoken",w(t)[-6:] in w(h)[-16:])
         except Exception as e: print("  ",type(e).__name__,e); check(name,False)
         await asyncio.sleep(1)
     print("normal chat still works after calls"); t,a=await chat([{"type":"text","text":"Say exactly this sentence: The sky is blue."}],True)
